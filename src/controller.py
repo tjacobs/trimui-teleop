@@ -40,7 +40,7 @@ class Controller:
 
     def read(self):
         if not self.pad:
-            return {"fwd": 0.0, "turn": 0.0, "height": self.height, "rock": 0.0,
+            return {"fwd": 0.0, "turn": 0.0, "strafe": 0.0, "height": self.height, "rock": 0.0,
                     "boost": False, "estop": False, "action": False, "connected": False}
 
         # right stick drives, clamped to [-1, 1]
@@ -50,6 +50,10 @@ class Controller:
             fwd = -fwd
         turn = self._deadzone(self._axis(self.cfg["turn_axis"]))
         turn = max(-1.0, min(1.0, turn))
+
+        # optional sideways axis for mecanum robots, right is positive, off when not configured
+        strafe = self._deadzone(self._axis(self.cfg.get("strafe_axis", -1)))
+        strafe = max(-1.0, min(1.0, strafe))
 
         # left stick Y integrates the wheel-lift height setpoint (up = higher);
         # it holds where you leave it, clamped to [0, height_max]
@@ -69,6 +73,7 @@ class Controller:
         return {
             "fwd": round(fwd, 3),
             "turn": round(turn, 3),
+            "strafe": round(strafe, 3),
             "height": round(self.height, 3),
             "rock": round(rock, 3),
             "boost": self._button(self.cfg.get("boost_button", -1)),

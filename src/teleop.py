@@ -678,7 +678,7 @@ def main():
 
         # ---- controls -> UDP @ ~30 Hz (every loop, loop is capped at 30) ----
         cmd = ctrl.read()
-        if (cmd["fwd"] or cmd["turn"] or cmd["rock"] or cmd["height"] != last_height
+        if (cmd["fwd"] or cmd["turn"] or cmd["strafe"] or cmd["rock"] or cmd["height"] != last_height
                 or lift_speed or cmd["boost"] or cmd["action"]
                 or cmd["estop"] or menu_open):           # held stick / button -> stay awake
             last_activity = time.monotonic()
@@ -687,12 +687,12 @@ def main():
             running = False
         send_lift_speed = 0.0 if menu_open else lift_speed
         if menu_open:        # while in the menu, don't drive — sticks navigate (height setpoint holds)
-            cmd = {"fwd": 0.0, "turn": 0.0, "height": cmd["height"], "rock": 0.0,
+            cmd = {"fwd": 0.0, "turn": 0.0, "strafe": 0.0, "height": cmd["height"], "rock": 0.0,
                    "boost": False, "estop": False,
                    "action": False, "connected": cmd["connected"]}
         seq += 1
         msg = {"type": "ctrl", "seq": seq, "t": now_ms(),
-               "fwd": cmd["fwd"], "turn": cmd["turn"],
+               "fwd": cmd["fwd"], "turn": cmd["turn"], "strafe": cmd["strafe"],
                "height": cmd["height"], "rock": cmd["rock"],
                "lift_speed": send_lift_speed,
                "boost": bool(cmd["boost"]), "estop": bool(cmd["estop"]),
