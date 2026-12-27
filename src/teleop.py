@@ -255,7 +255,7 @@ def save_setting(settings_path, section, key, value):
     except Exception:
         pass
 
-VERSION = "build 23"         # bump on every deploy so the HUD shows it's updated
+VERSION = "build 24"         # bump on every deploy so the HUD shows it's updated
 DEADZONES = (0.06, 0.10, 0.15, 0.22)   # cycled by the in-app menu
 HDR = 4096
 NBUF = 8                     # must match hwdec_shmem.c (ring of frame buffers)
@@ -587,9 +587,11 @@ def main():
     disco_t = 0.0; disco_busy = [False]   # periodic re-discovery while no video (auto)
 
     ble = ble_link.BleLink()
-    ble_want = False
-    ble_target = None
-    ble_retry_t = 0.0
+    ble_cfg = cfg.get("ble", {})
+    ble_want = ble_link.ble_available() and bool(ble_cfg.get("enabled", True))
+    ble_target = ((ble_cfg["last_mac"], ble_cfg.get("last_name", "wheels"))
+                  if ble_cfg.get("last_mac") else None)
+    ble_retry_t = -1e9
     ble_busy = [False]
     wifi_enabled = bool(cfg.get("wifi", {}).get("enabled", True))
 
@@ -847,12 +849,14 @@ def main():
                     elif sel.startswith("Bluetooth:"):
                         if ble.connected or ble_want:
                             ble_want = False
+                            save_setting(settings_path, "ble", "enabled", False)
                             ble.disconnect()
                             notice = "BLUETOOTH DISCONNECTED"
                             switch_t = time.monotonic()
                             menu_open = False
                         else:
                             ble_want = True
+                            save_setting(settings_path, "ble", "enabled", True)
                             ble_retry_t = time.monotonic()
                             ble_busy[0] = True
                             notice = "SCANNING BLUETOOTH"
@@ -869,6 +873,8 @@ def main():
                                         return
                                     mac, name = found[0]
                                     ble_target = (mac, name)
+                                    save_setting(settings_path, "ble", "last_mac", mac)
+                                    save_setting(settings_path, "ble", "last_name", name)
                                     notice = f"BLE CONNECTING: {name.upper()}"
                                     switch_t = time.monotonic()
                                     ok = ble.connect(mac, name)
@@ -1097,6 +1103,8 @@ def main():
                     if found:
                         mac, name = found[0]
                         ble_target = (mac, name)
+                        save_setting(settings_path, "ble", "last_mac", mac)
+                        save_setting(settings_path, "ble", "last_name", name)
                         ble.connect(mac, name)
                 finally:
                     ble_busy[0] = False
