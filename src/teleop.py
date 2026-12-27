@@ -85,13 +85,15 @@ def handheld_battery():
 
 
 _wifi = {"t": -1e9, "ssid": None, "sig": None, "ok": True}
+_WPA_SOCK = "/etc/wifi/sockets"
+_WPA_CONF = "/etc/wifi/wpa_supplicant.conf"
 
 
-def wifi_link():
+def wifi_link(force=False):
     """The handheld's wifi as (ssid, signal_dbm), or (None, None) when not connected
-    or `iw` is absent (e.g. running off-device). Cached ~10 s."""
+    or `iw` is absent (e.g. running off-device). Cached ~5 s."""
     now = time.monotonic()
-    if _wifi["ok"] and now - _wifi["t"] >= 10:
+    if _wifi["ok"] and (force or now - _wifi["t"] >= 5):
         _wifi["t"] = now
         _wifi["ssid"] = _wifi["sig"] = None
         try:
@@ -111,6 +113,107 @@ def wifi_link():
     return _wifi["ssid"], _wifi["sig"]
 
 
+def _wpa_cli(*args, timeout=3):
+    return subprocess.run(["wpa_cli", "-p", _WPA_SOCK, *args], capture_output=True,
+                          text=True, timeout=timeout)
+
+
+def ensure_wpa_supplicant():
+    """Start wpa_supplicant on wlan0 if its control socket isn't answering."""
+    try:
+        if _wpa_cli("status").returncode == 0:
+            return True
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    try:
+        try:
+            os.remove(os.path.join(_WPA_SOCK, "wlan0"))
+        except OSError:
+            pass
+        subprocess.run(["wpa_supplicant", "-B", "-i", "wlan0", "-c", _WPA_CONF,
+                        "-D", "nl80211"], capture_output=True, timeout=5)
+        time.sleep(1.0)
+        return _wpa_cli("status").returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def wifi_saved_networks():
+    """Return saved networks as list of (net_id, ssid, active, signal_dbm_or_None)."""
+    if not ensure_wpa_supplicant():
+        return []
+    visible = {}
+    try:
+        out = _wpa_cli("scan_results").stdout
+        for line in out.splitlines():
+            parts = line.split("\t")
+            if len(parts) >= 5 and parts[4].strip():
+                try:
+                    sig = int(parts[2])
+                except ValueError:
+                    sig = -100
+                ssid = parts[4].strip()
+                if ssid not in visible or sig > visible[ssid]:
+                    visible[ssid] = sig
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    cur_ssid, _ = wifi_link(force=True)
+    nets = []
+    try:
+        out = _wpa_cli("list_networks").stdout
+        for line in out.splitlines():
+            parts = line.split("\t")
+            if len(parts) >= 2 and parts[0].strip().isdigit():
+                net_id = parts[0].strip()
+                ssid = parts[1].strip()
+                if ssid:
+                    nets.append((net_id, ssid, ssid == cur_ssid, visible.get(ssid)))
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    nets.sort(key=lambda item: (not item[2], item[3] is None, -(item[3] if item[3] is not None else -999)))
+    return nets
+
+
+def wifi_connect_network(net_id):
+    """Switch wlan0 to a saved wpa_supplicant network id and obtain a DHCP lease."""
+    if not ensure_wpa_supplicant():
+        return False
+    try:
+        if _wpa_cli("select_network", str(net_id)).returncode != 0:
+            return False
+        _wpa_cli("save_config")
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            if "wpa_state=COMPLETED" in _wpa_cli("status").stdout:
+                break
+            time.sleep(0.4)
+        else:
+            return False
+        subprocess.run(["udhcpc", "-i", "wlan0", "-n", "-q"], capture_output=True, timeout=12)
+        ssid, _ = wifi_link(force=True)
+        return bool(ssid)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def wifi_auto_connect():
+    """When disconnected, scan and connect to the strongest visible saved network."""
+    ssid, _ = wifi_link(force=True)
+    if ssid or not _wifi["ok"]:
+        return None
+    if not ensure_wpa_supplicant():
+        return None
+    try:
+        _wpa_cli("scan")
+        time.sleep(1.5)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    for net_id, candidate_ssid, _, sig in wifi_saved_networks():
+        if sig is not None and wifi_connect_network(net_id):
+            return candidate_ssid
+    return None
+
+
 def save_setting(settings_path, section, key, value):
     """Persist one setting so the next launch keeps it. Creates settings.json if
     it doesn't exist yet (defaults otherwise live in config.py)."""
@@ -124,7 +227,7 @@ def save_setting(settings_path, section, key, value):
     except Exception:
         pass
 
-VERSION = "build 17"         # bump on every deploy so the HUD shows it's updated
+VERSION = "build 18"         # bump on every deploy so the HUD shows it's updated
 DEADZONES = (0.06, 0.10, 0.15, 0.22)   # cycled by the in-app menu
 HDR = 4096
 NBUF = 8                     # must match hwdec_shmem.c (ring of frame buffers)
@@ -338,27 +441,29 @@ def splash(screen, SW, SH, icon, title, sub, f_big, f_small, sub_dy=0):
         screen.blit(h, (SW // 2 - h.get_width() // 2, cy + 54 + sub_dy))
 
 
-def draw_menu(screen, SW, SH, fonts, items, idx, sub=""):
+def draw_menu(screen, SW, SH, fonts, items, idx, sub="", title="ROBOT CONTROL"):
     f_title, f_item, f_hint = fonts
     ov = pygame.Surface((SW, SH), pygame.SRCALPHA); ov.fill((3, 7, 11, 188))
     screen.blit(ov, (0, 0))
-    pw, ph = 620, 122 + 70 * len(items)
+    row_h = 56 if len(items) > 6 else 70
+    pw, ph = 620, 122 + row_h * len(items)
     px, py = (SW - pw) // 2, (SH - ph) // 2
     p = pygame.Surface((pw, ph), pygame.SRCALPHA)
     p.fill((*PANEL, 238))
     pygame.draw.rect(p, (*ACC, 34), (0, 0, pw, 58))
     pygame.draw.line(p, ACC, (0, 58), (pw, 58), 2)
-    p.blit(f_title.render("ROBOT CONTROL", True, ACC), (26, 12))
+    p.blit(f_title.render(title, True, ACC), (26, 12))
     if sub:
         st = f_hint.render(sub, True, DIM)
         p.blit(st, (pw - st.get_width() - 26, 22))
-    iy0 = 88
+    iy0 = 80 if row_h < 70 else 88
+    box_h = 46 if row_h < 70 else 56
     for i, it in enumerate(items):
-        iy = iy0 + i * 70
+        iy = iy0 + i * row_h
         sel = i == idx
         if sel:
-            pygame.draw.rect(p, (*ACC, 42), (16, iy - 8, pw - 32, 56))
-            pygame.draw.rect(p, ACC, (16, iy - 8, 5, 56))
+            pygame.draw.rect(p, (*ACC, 42), (16, iy - 8, pw - 32, box_h))
+            pygame.draw.rect(p, ACC, (16, iy - 8, 5, box_h))
             p.blit(f_item.render(">", True, ACC), (pw - 46, iy))
         p.blit(f_item.render(it, True, (236, 246, 250) if sel else DIM), (42, iy))
     pygame.draw.line(p, (*ACC, 90), (0, ph - 46), (pw, ph - 46), 1)
@@ -457,12 +562,17 @@ def main():
         other = "Hardware (Cedar)" if is_sw(cur_backend) else "Software (PyAV)"
         inv = "On" if ctrl.cfg.get("invert_drive") else "Off"
         dz = ctrl.cfg.get("deadzone", 0.12)
-        return ["Resume",
-                f"Video:  {other}",
-                f"Invert drive:  {inv}",
-                f"Deadzone:  {dz:.2f}",
-                "Rescan robot",
-                "Exit"]
+        ssid, _ = wifi_link()
+        wifi_label = f"WiFi:  {ssid}" if ssid else "WiFi:  NOT CONNECTED"
+        items = ["Resume",
+                 f"Video:  {other}",
+                 f"Invert drive:  {inv}",
+                 f"Deadzone:  {dz:.2f}",
+                 "Rescan robot",
+                 "Exit"]
+        if _wifi["ok"]:
+            items.insert(4, wifi_label)
+        return items
 
     menu_button = cfg["controls"].get("menu_button", 8)
     confirm_button = cfg["controls"].get("confirm_button", 0)
@@ -473,7 +583,8 @@ def main():
     gesture_cycle_button = cfg["controls"].get("gesture_cycle_button", 2)
     gesture_button = cfg["controls"].get("gesture_button", 3)
     restart = False
-    menu_open = False; menu_idx = 0; menu_items = menu_list()
+    menu_open = False; menu_idx = 0; menu_mode = "main"; wifi_choices = []
+    menu_items = menu_list()
 
     # Phrases the robot can speak, D-pad left/right tap selects, B sends the current one
     phrases = cfg.get("phrases", [])
@@ -506,6 +617,24 @@ def main():
     switch_t = 0.0; notice = ""  # decoder-restart debounce + the banner shown during it
     cap_left = 0; cap_n = 0      # X-button burst capture of the raw input frames
     print(f"teleop {VERSION} up", flush=True)
+
+    # Auto-connect to the strongest visible saved WiFi network if disconnected on startup
+    def _startup_wifi():
+        nonlocal notice, switch_t
+        joined = wifi_auto_connect()
+        if joined:
+            notice = f"WIFI CONNECTED: {joined.upper()}"
+            switch_t = time.monotonic()
+            r = discovery.discover(timeout=5)
+            if r:
+                tgt["host"] = r[0]
+                tgt["stream"] = int(r[1].get("stream", tgt["stream"]))
+                tgt["steer"] = int(r[1].get("steer", tgt["steer"]))
+                tgt["name"] = str(r[1].get("name", tgt["name"]))
+                save_setting(settings_path, "video", "last_host", r[0])
+                if video_on:
+                    start_decoder(cur_backend, tgt["host"], tgt["stream"])
+    threading.Thread(target=_startup_wifi, daemon=True).start()
     # Startup robustness: drain stale input events queued during the MainUI->app
     # handover (a leftover MENU/Select+Start there would otherwise quit us on the
     # first frame), and ignore all quit/menu input for a short grace window.
@@ -574,12 +703,37 @@ def main():
                     else:                                    # disconnect: robot stops encoding
                         stop_decoder(); vstate = "off"
                 if e.button == menu_button:
-                    menu_open = not menu_open; menu_idx = 0
+                    menu_open = not menu_open; menu_idx = 0; menu_mode = "main"
                     if menu_open:
                         menu_items = menu_list()         # reflect current backend
                 elif menu_open and e.button == confirm_button:   # A selects (confirm_button)
                     sel = menu_items[menu_idx]
-                    if sel == "Resume":
+                    if menu_mode == "wifi":
+                        if sel == "Back":
+                            menu_mode = "main"; menu_idx = 0; menu_items = menu_list()
+                        elif menu_idx < len(wifi_choices):
+                            net_id, chosen_ssid = wifi_choices[menu_idx]
+                            notice = f"CONNECTING TO {chosen_ssid.upper()}"
+                            switch_t = time.monotonic()
+                            menu_open = False; menu_mode = "main"
+
+                            def _connect_wifi(nid=net_id, name=chosen_ssid):
+                                nonlocal notice, switch_t
+                                ok = wifi_connect_network(nid)
+                                notice = (f"WIFI: {name.upper()}" if ok else f"WIFI FAILED: {name.upper()}")
+                                switch_t = time.monotonic()
+                                if ok:
+                                    r = discovery.discover(timeout=5)
+                                    if r:
+                                        tgt["host"] = r[0]
+                                        tgt["stream"] = int(r[1].get("stream", tgt["stream"]))
+                                        tgt["steer"] = int(r[1].get("steer", tgt["steer"]))
+                                        tgt["name"] = str(r[1].get("name", tgt["name"]))
+                                        save_setting(settings_path, "video", "last_host", r[0])
+                                        if video_on:
+                                            start_decoder(cur_backend, tgt["host"], tgt["stream"])
+                            threading.Thread(target=_connect_wifi, daemon=True).start()
+                    elif sel == "Resume":
                         menu_open = False
                     elif sel.startswith("Video") and time.monotonic() - switch_t > 3.0:
                         cur_backend = "shmem" if is_sw(cur_backend) else "sw"
@@ -602,6 +756,16 @@ def main():
                         ctrl.cfg["deadzone"] = nxt
                         save_setting(settings_path, "controls", "deadzone", nxt)
                         menu_items = menu_list()
+                    elif sel.startswith("WiFi:"):
+                        nets = wifi_saved_networks()
+                        wifi_choices = [(nid, name) for nid, name, _, _ in nets]
+                        menu_items = []
+                        for _, name, active, sig in nets:
+                            prefix = "* " if active else "  "
+                            suffix = "" if sig is None else f"  ({sig} dBm)"
+                            menu_items.append(f"{prefix}{name[:18]}{suffix}")
+                        menu_items.append("Back")
+                        menu_mode = "wifi"; menu_idx = 0
                     elif sel == "Rescan robot" and time.monotonic() - switch_t > 3.0:
                         notice = "RESCANNING NETWORK"
                         switch_t = time.monotonic()
@@ -789,6 +953,8 @@ def main():
                 rows.insert(2, (WARN if weak else OKC, "WIFI",
                                 f"{ssid.upper()[:10]} (WEAK)" if weak else ssid.upper()[:14],
                                 WARN if weak else OKC))
+            elif _wifi["ok"]:
+                rows.insert(2, (ALERT, "WIFI", "NO WIFI", ALERT))
             if not cmd["connected"]:     # only surface INPUT when the pad is missing
                 rows.insert(len(rows) - 1, (ALERT, "INPUT", "NO PAD", ALERT))
             hud_surf = render_panel("TELEMETRY", rows, f_hdr, f_row, 322)
@@ -838,14 +1004,18 @@ def main():
                 gy -= phrase_chip.get_height() + 8
             screen.blit(gesture_chip, ((SW - gesture_chip.get_width()) // 2, gy))
 
-        if vstate == "connected" and not link:
+        cur_ssid, _ = wifi_link()
+        if _wifi["ok"] and not cur_ssid and not menu_open:
+            draw_banner(screen, SW, 22, "NO WIFI  --  PRESS MENU TO CONNECT", f_ban, ALERT)
+        elif vstate == "connected" and not link:
             draw_banner(screen, SW, 22, "LINK LOST  --  ROBOT STOPPED", f_ban, ALERT)
         if now - switch_t < 2.5 and notice:
             draw_banner(screen, SW, SH // 2 + 30, notice, f_ban, WARN)
 
         if menu_open:
             draw_menu(screen, SW, SH, menu_fonts, menu_items, menu_idx,
-                      sub=("SOFTWARE / PyAV" if is_sw(cur_backend) else "HARDWARE / CEDAR"))
+                      sub=("SAVED NETWORKS" if menu_mode == "wifi" else ("SOFTWARE / PyAV" if is_sw(cur_backend) else "HARDWARE / CEDAR")),
+                      title=("WIFI NETWORKS" if menu_mode == "wifi" else "ROBOT CONTROL"))
 
         pygame.display.flip()
 
