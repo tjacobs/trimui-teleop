@@ -207,10 +207,10 @@ class BleLink:
                     pass
 
     def send_control(self, seq, fwd, strafe, turn, boost, estop):
-        """Send one control packet over BLE Write Without Response (~25 Hz cap)."""
+        """Send one control packet over BLE Write Without Response (50 Hz cap)."""
         now = time.monotonic()
         with self._lock:
-            if not self._connected or not self._ctrl_handle or now - self._last_tx < 0.035:
+            if not self._connected or not self._ctrl_handle or now - self._last_tx < 0.020:
                 return False
             self._last_tx = now
             handle = self._ctrl_handle
