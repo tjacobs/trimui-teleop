@@ -254,7 +254,7 @@ def save_setting(settings_path, section, key, value):
     except Exception:
         pass
 
-VERSION = "build 28"         # bump on every deploy so the HUD shows it's updated
+VERSION = "build 29"         # bump on every deploy so the HUD shows it's updated
 DEADZONES = (0.06, 0.10, 0.15, 0.22)   # cycled by the in-app menu
 HDR = 4096
 NBUF = 8                     # must match hwdec_shmem.c (ring of frame buffers)
@@ -1071,7 +1071,9 @@ def main():
                 (None, "SYS", f"{render_fps:.0f} FPS {cpu.pct:.0f}% CPU", TXT),
             ]
             if "batt" in td:             # robot reports a battery -> show it
-                rows.insert(3, (OKC if batt > 20 else ALERT, "POWER", f"{batt:.0f}%",
+                volts = td.get("volts")
+                pval = f"{batt:.0f}% {volts:.1f}V" if volts is not None else f"{batt:.0f}%"
+                rows.insert(3, (OKC if batt > 20 else ALERT, "POWER", pval,
                                 OKC if batt > 20 else ALERT))
             cb, cchg, cma = handheld_battery()   # the controller's own battery, just under VIDEO
             if cb is not None:

@@ -313,12 +313,16 @@ class BleLink:
                         text = bytes.fromhex(match.group(1).replace(" ", "")).decode("ascii", errors="ignore").strip()
                         parts = text.split(",")
                         if len(parts) >= 3:
+                            tele = {
+                                "mode": parts[0],
+                                "speed": float(parts[1]),
+                                "ack_seq": int(parts[2]),
+                            }
+                            if len(parts) >= 5:
+                                tele["batt"] = int(parts[3])
+                                tele["volts"] = float(parts[4])
                             with self._lock:
-                                self._tele = {
-                                    "mode": parts[0],
-                                    "speed": float(parts[1]),
-                                    "ack_seq": int(parts[2]),
-                                }
+                                self._tele = tele
                                 self._last_tele = time.monotonic()
                     except (ValueError, IndexError):
                         pass
