@@ -71,9 +71,9 @@ _batt = {"t": -1e9, "pct": None, "chg": False, "ma": None, "ok": True}
 
 def handheld_battery():
     """The TrimUI's own battery as (pct, charging, charge_ma), or (None, False, None)
-    when the sysfs node is absent (e.g. running off-device). Cached ~10 s."""
+    when the sysfs node is absent (e.g. running off-device). Cached ~2 s."""
     now = time.monotonic()
-    if _batt["ok"] and now - _batt["t"] >= 10:
+    if _batt["ok"] and now - _batt["t"] >= 2:
         _batt["t"] = now
         try:
             with open(_BATT_DIR + "/capacity") as f:
