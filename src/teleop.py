@@ -228,7 +228,7 @@ def save_setting(settings_path, section, key, value):
     except Exception:
         pass
 
-VERSION = "build 21"         # bump on every deploy so the HUD shows it's updated
+VERSION = "build 22"         # bump on every deploy so the HUD shows it's updated
 DEADZONES = (0.06, 0.10, 0.15, 0.22)   # cycled by the in-app menu
 HDR = 4096
 NBUF = 8                     # must match hwdec_shmem.c (ring of frame buffers)
@@ -560,6 +560,10 @@ def main():
     disco_t = 0.0; disco_busy = [False]   # periodic re-discovery while no video (auto)
 
     ble = ble_link.BleLink()
+    ble_want = False
+    ble_target = None
+    ble_retry_t = 0.0
+    ble_busy = [False]
 
     def menu_list():     # built fresh each time the menu opens so values are current
         other = "Hardware (Cedar)" if is_sw(cur_backend) else "Software (PyAV)"
@@ -567,7 +571,8 @@ def main():
         dz = ctrl.cfg.get("deadzone", 0.12)
         ssid, _ = wifi_link()
         wifi_label = f"WiFi:  {ssid}" if ssid else "WiFi:  NOT CONNECTED"
-        ble_label = f"Bluetooth:  {ble.name}" if ble.connected else "Bluetooth:  CONNECT"
+        ble_label = (f"Bluetooth:  {ble.name}" if ble.connected
+                     else ("Bluetooth:  RETRYING" if ble_want else "Bluetooth:  CONNECT"))
         items = ["Resume",
                  f"Video:  {other}",
                  f"Invert drive:  {inv}",
@@ -724,11 +729,13 @@ def main():
                             menu_open = False; menu_mode = "main"
 
                             def _connect_wifi(nid=net_id, name=chosen_ssid):
-                                nonlocal notice, switch_t
+                                nonlocal notice, switch_t, ble_want
                                 ok = wifi_connect_network(nid)
                                 notice = (f"WIFI: {name.upper()}" if ok else f"WIFI FAILED: {name.upper()}")
                                 switch_t = time.monotonic()
                                 if ok:
+                                    ble_want = False
+                                    ble.disconnect()
                                     r = discovery.discover(timeout=5)
                                     if r:
                                         tgt["host"] = r[0]
@@ -773,29 +780,37 @@ def main():
                         menu_items.append("Back")
                         menu_mode = "wifi"; menu_idx = 0
                     elif sel.startswith("Bluetooth:"):
-                        if ble.connected:
+                        if ble.connected or ble_want:
+                            ble_want = False
                             ble.disconnect()
                             notice = "BLUETOOTH DISCONNECTED"
                             switch_t = time.monotonic()
                             menu_open = False
                         else:
+                            ble_want = True
+                            ble_retry_t = time.monotonic()
+                            ble_busy[0] = True
                             notice = "SCANNING BLUETOOTH"
                             switch_t = time.monotonic()
                             menu_open = False
 
                             def _connect_ble():
-                                nonlocal notice, switch_t
-                                found = ble_link.scan_ble_robots(timeout=4.0)
-                                if not found:
-                                    notice = "NO BLE ROBOT FOUND"
+                                nonlocal notice, switch_t, ble_target
+                                try:
+                                    found = ble_link.scan_ble_robots(timeout=4.0)
+                                    if not found:
+                                        notice = "NO BLE ROBOT FOUND (RETRYING)"
+                                        switch_t = time.monotonic()
+                                        return
+                                    mac, name = found[0]
+                                    ble_target = (mac, name)
+                                    notice = f"BLE CONNECTING: {name.upper()}"
                                     switch_t = time.monotonic()
-                                    return
-                                mac, name = found[0]
-                                notice = f"BLE CONNECTING: {name.upper()}"
-                                switch_t = time.monotonic()
-                                ok = ble.connect(mac, name)
-                                notice = (f"BLE CONNECTED: {name.upper()}" if ok else f"BLE FAILED: {name.upper()}")
-                                switch_t = time.monotonic()
+                                    ok = ble.connect(mac, name)
+                                    notice = (f"BLE CONNECTED: {name.upper()}" if ok else f"BLE RETRYING: {name.upper()}")
+                                    switch_t = time.monotonic()
+                                finally:
+                                    ble_busy[0] = False
                             threading.Thread(target=_connect_ble, daemon=True).start()
                     elif sel == "Rescan robot" and time.monotonic() - switch_t > 3.0:
                         notice = "RESCANNING NETWORK"
@@ -964,11 +979,11 @@ def main():
             action = cmd["action"]
             gflash = now < gesture_flash_until
             robot_label = (ble.name if use_ble and ble.name else str(tgt["name"])).upper()[:14]
-            link_label = ("ONLINE BLE" if use_ble else f"ONLINE {rtt:.0f}MS") if link else "OFFLINE"
+            link_label = ("ONLINE BLE" if use_ble else f"ONLINE {rtt:.0f}MS") if link else ("BLE RETRYING" if ble_want else "OFFLINE")
+            link_color = OKC if link else (WARN if ble_want else ALERT)
             rows = [
                 (OKC, "ROBOT", robot_label, ACC),
-                (OKC if link else ALERT, "LINK", link_label,
-                 OKC if link else ALERT),
+                (link_color, "LINK", link_label, link_color),
                 (OKC if vstate == "connected" else DIM, "VIDEO",
                  "LIVE" if vstate == "connected" else vstate.upper(),
                  OKC if vstate == "connected" else DIM),
@@ -998,6 +1013,26 @@ def main():
                 rows.insert(len(rows) - 1, (ALERT, "INPUT", "NO PAD", ALERT))
             hud_surf = render_panel("TELEMETRY", rows, f_hdr, f_row, 322)
         screen.blit(hud_surf, (16, 16))
+
+        # ---- periodic BLE reconnect every 5 s while user wants BLE ----
+        if ble_want and not ble.connected and not ble_busy[0] and now - ble_retry_t >= 5.0:
+            ble_retry_t = now; ble_busy[0] = True
+
+            def _ble_reconnect():
+                nonlocal ble_target
+                try:
+                    if ble_target is not None:
+                        mac, name = ble_target
+                        if ble.connect(mac, name):
+                            return
+                    found = ble_link.scan_ble_robots(timeout=3.0)
+                    if found:
+                        mac, name = found[0]
+                        ble_target = (mac, name)
+                        ble.connect(mac, name)
+                finally:
+                    ble_busy[0] = False
+            threading.Thread(target=_ble_reconnect, daemon=True).start()
 
         # ---- periodic re-discovery while there's no video (robot may boot later) ----
         if auto and video_on and vstate != "connected" and not disco_busy[0] \
