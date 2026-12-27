@@ -227,7 +227,7 @@ def save_setting(settings_path, section, key, value):
     except Exception:
         pass
 
-VERSION = "build 18"         # bump on every deploy so the HUD shows it's updated
+VERSION = "build 19"         # bump on every deploy so the HUD shows it's updated
 DEADZONES = (0.06, 0.10, 0.15, 0.22)   # cycled by the in-app menu
 HDR = 4096
 NBUF = 8                     # must match hwdec_shmem.c (ring of frame buffers)
@@ -871,9 +871,7 @@ def main():
         # The decoder is already stopped (so the robot stopped sending), so there's
         # nothing fresh in shmem to read.
         if not video_on:
-            splash(screen, SW, SH, icon, "VIDEO OFF",
-                   "press SELECT to resume", f_wait, f_row,
-                   sub_dy=3 * f_row.get_linesize())
+            screen.fill(BG)
             vstate = "off"
         else:
             # Read a NON-TORN frame: copy the buffer, then re-check the published seq.
@@ -905,17 +903,17 @@ def main():
                 if vseq != last_seq:
                     last_seq = vseq
             else:
-                splash(screen, SW, SH, icon, "AWAITING VIDEO LINK",
-                       ("backend: " + ("software" if is_sw(cur_backend) else "hardware")),
-                       f_wait, f_row, sub_dy=3 * f_row.get_linesize())
+                screen.fill(BG)
+                vstate = "waiting"
 
-        # ---- HUD viewport frame: corner brackets + subtle center reticle ----
+        # ---- HUD viewport frame: corner brackets + subtle center reticle on live video ----
         fc = (0, 138, 162)
         for cx, cy, dx, dy in [(10, 10, 1, 1), (SW - 10, 10, -1, 1),
                                (10, SH - 10, 1, -1), (SW - 10, SH - 10, -1, -1)]:
             pygame.draw.line(screen, fc, (cx, cy), (cx + dx * 30, cy), 2)
             pygame.draw.line(screen, fc, (cx, cy), (cx, cy + dy * 30), 2)
-        draw_reticle(screen, SW, SH)
+        if vstate == "connected":
+            draw_reticle(screen, SW, SH)
 
         # ---- telemetry panel (cached ~8 Hz; AA text renders are costly) ----
         now = time.monotonic()
