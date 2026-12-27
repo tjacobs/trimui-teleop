@@ -21,6 +21,8 @@ ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]|\x01|\x02|\r")
 MAC_RE = re.compile(r"([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})")
 CHAR_RE = re.compile(r"char value handle = (0x[0-9a-fA-F]+), uuid = ([0-9a-fA-F-]+)")
 NOTIFY_RE = re.compile(r"Notification handle = 0x[0-9a-fA-F]+ value:\s*([0-9a-fA-F ]+)")
+_BT_INIT_LOCK = threading.Lock()
+BLE_TELE_TIMEOUT_S = 3.0
 
 
 def ble_available():
@@ -29,28 +31,30 @@ def ble_available():
 
 
 def ensure_bluetooth():
-    """Bring up hci0 and bluetoothd on the TrimUI if not already running."""
+    """Bring up hci0 and bluetoothd on the TrimUI, recovering wedged XR829 UART."""
     if not ble_available():
         return False
-    try:
-        out = subprocess.run(["hciconfig", "hci0"], capture_output=True, text=True, timeout=2).stdout
-        if "UP RUNNING" in out:
-            return True
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    try:
-        if os.path.exists(BT_INIT_SCRIPT):
-            subprocess.run([BT_INIT_SCRIPT, "start"], capture_output=True, timeout=15)
-        up = subprocess.run(["hciconfig", "hci0", "up"], capture_output=True, timeout=5)
-        if up.returncode != 0 and os.path.exists(BT_INIT_SCRIPT):
-            subprocess.run(["killall", "hciattach"], capture_output=True, timeout=2)
-            time.sleep(1.0)
-            subprocess.run([BT_INIT_SCRIPT, "start"], capture_output=True, timeout=15)
-            subprocess.run(["hciconfig", "hci0", "up"], capture_output=True, timeout=5)
-        out = subprocess.run(["hciconfig", "hci0"], capture_output=True, text=True, timeout=2).stdout
-        return "UP RUNNING" in out
-    except (OSError, subprocess.TimeoutExpired):
-        return False
+    with _BT_INIT_LOCK:
+        try:
+            out = subprocess.run(["hciconfig", "hci0"], capture_output=True, text=True, timeout=2).stdout
+            if "UP RUNNING" in out:
+                return True
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        try:
+            up = subprocess.run(["hciconfig", "hci0", "up"], capture_output=True, timeout=4)
+            if up.returncode != 0 and os.path.exists(BT_INIT_SCRIPT):
+                subprocess.run(["killall", "hciattach"], capture_output=True, timeout=2)
+                time.sleep(1.0)
+                subprocess.run([BT_INIT_SCRIPT, "start"], capture_output=True, timeout=18)
+                deadline = time.monotonic() + 16.0
+                while time.monotonic() < deadline and not os.path.isdir("/sys/class/bluetooth/hci0"):
+                    time.sleep(0.5)
+                subprocess.run(["hciconfig", "hci0", "up"], capture_output=True, timeout=5)
+            out = subprocess.run(["hciconfig", "hci0"], capture_output=True, text=True, timeout=2).stdout
+            return "UP RUNNING" in out
+        except (OSError, subprocess.TimeoutExpired):
+            return False
 
 
 def scan_ble_robots(timeout=4.0):
@@ -236,19 +240,25 @@ class BleLink:
         return self._write_line(f"char-write-cmd {handle} {hex_payload}")
 
     def _tx_loop(self, proc):
-        """Transmit latest control state at a steady 30 Hz independent of UI FPS."""
+        """Transmit latest control state at a steady 30 Hz and watch for silent drops."""
         next_tx = time.monotonic()
         while True:
+            stale = False
             with self._lock:
                 if self._stop or self._proc is not proc or not self._connected:
                     return
+                if self._tele_handle and time.monotonic() - self._last_tele > BLE_TELE_TIMEOUT_S:
+                    stale = True
                 cmd = self._latest_cmd
                 handle = self._ctrl_handle
-                if cmd is not None and handle:
+                if not stale and cmd is not None and handle:
                     self._tx_seq += 1
                     tx_seq = self._tx_seq
                 else:
                     tx_seq = None
+            if stale:
+                self.disconnect()
+                return
             if tx_seq is not None:
                 fwd, strafe, turn, boost, estop = cmd
                 self._write_control(handle, tx_seq, fwd, strafe, turn, boost, estop)
