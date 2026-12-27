@@ -254,7 +254,7 @@ def save_setting(settings_path, section, key, value):
     except Exception:
         pass
 
-VERSION = "build 27"         # bump on every deploy so the HUD shows it's updated
+VERSION = "build 28"         # bump on every deploy so the HUD shows it's updated
 DEADZONES = (0.06, 0.10, 0.15, 0.22)   # cycled by the in-app menu
 HDR = 4096
 NBUF = 8                     # must match hwdec_shmem.c (ring of frame buffers)
@@ -1056,8 +1056,8 @@ def main():
             action = cmd["action"]
             gflash = now < gesture_flash_until
             robot_label = (ble.name if use_ble and ble.name else str(tgt["name"])).upper()[:14]
-            link_label = ("ONLINE BLE" if use_ble else f"ONLINE {rtt:.0f}MS") if link else ("BLE CONNECTING" if ble_want else "OFFLINE")
-            link_color = OKC if link else (WARN if ble_want else ALERT)
+            link_label = "ONLINE" if link else "OFFLINE"
+            link_color = OKC if link else ALERT
             rows = [
                 (OKC, "ROBOT", robot_label, ACC),
                 (link_color, "LINK", link_label, link_color),
@@ -1078,7 +1078,11 @@ def main():
                 cval = f"{cb}% +{cma}mA" if (cchg and cma is not None) else (f"{cb}% CHG" if cchg else f"{cb}%")
                 rows.insert(3, (OKC if cb > 20 else ALERT, "CONTROLLER", cval,
                                 OKC if cb > 20 else ALERT))
-            ssid, sig = wifi_link()      # the handheld's wifi, between LINK and VIDEO
+            if ble_link.ble_available():
+                ble_state = ("CONNECTED" if ble.connected else ("CONNECTING" if ble_want else "OFF"))
+                ble_color = (OKC if ble.connected else (WARN if ble_want else DIM))
+                rows.insert(2, (ble_color, "BLUETOOTH", ble_state, ble_color))
+            ssid, sig = wifi_link()      # the handheld's wifi, between LINK and BLUETOOTH
             if ssid:
                 weak = sig is not None and sig <= -70
                 rows.insert(2, (WARN if weak else OKC, "WIFI",
