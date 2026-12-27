@@ -230,6 +230,18 @@ def wifi_auto_connect():
     return None
 
 
+def wifi_disable():
+    """Stop wpa_supplicant/udhcpc and bring wlan0 down cleanly."""
+    for cmd in (["killall", "wpa_supplicant", "udhcpc"],
+                ["ip", "addr", "flush", "dev", "wlan0"],
+                ["ip", "link", "set", "wlan0", "down"]):
+        try:
+            subprocess.run(cmd, capture_output=True, timeout=3)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    wifi_link(force=True)
+
+
 def save_setting(settings_path, section, key, value):
     """Persist one setting so the next launch keeps it. Creates settings.json if
     it doesn't exist yet (defaults otherwise live in config.py)."""
@@ -243,7 +255,7 @@ def save_setting(settings_path, section, key, value):
     except Exception:
         pass
 
-VERSION = "build 22"         # bump on every deploy so the HUD shows it's updated
+VERSION = "build 23"         # bump on every deploy so the HUD shows it's updated
 DEADZONES = (0.06, 0.10, 0.15, 0.22)   # cycled by the in-app menu
 HDR = 4096
 NBUF = 8                     # must match hwdec_shmem.c (ring of frame buffers)
@@ -579,13 +591,15 @@ def main():
     ble_target = None
     ble_retry_t = 0.0
     ble_busy = [False]
+    wifi_enabled = bool(cfg.get("wifi", {}).get("enabled", True))
 
     def menu_list():     # built fresh each time the menu opens so values are current
         other = "Hardware (Cedar)" if is_sw(cur_backend) else "Software (PyAV)"
         inv = "On" if ctrl.cfg.get("invert_drive") else "Off"
         dz = ctrl.cfg.get("deadzone", 0.12)
         ssid, _ = wifi_link()
-        wifi_label = f"WiFi:  {ssid}" if ssid else "WiFi:  NOT CONNECTED"
+        wifi_label = ("WiFi:  OFF" if not wifi_enabled
+                      else (f"WiFi:  {ssid}" if ssid else "WiFi:  NOT CONNECTED"))
         ble_label = (f"Bluetooth:  {ble.name}" if ble.connected
                      else ("Bluetooth:  RETRYING" if ble_want else "Bluetooth:  CONNECT"))
         items = ["Resume",
@@ -644,9 +658,12 @@ def main():
     cap_left = 0; cap_n = 0      # X-button burst capture of the raw input frames
     print(f"teleop {VERSION} up", flush=True)
 
-    # Auto-connect to the strongest visible saved WiFi network if disconnected on startup
+    # Auto-connect to the strongest visible saved WiFi network if enabled on startup
     def _startup_wifi():
         nonlocal notice, switch_t
+        if not wifi_enabled:
+            wifi_disable()
+            return
         joined = wifi_auto_connect()
         if joined:
             notice = f"WIFI CONNECTED: {joined.upper()}"
@@ -737,8 +754,40 @@ def main():
                     if menu_mode == "wifi":
                         if sel == "Back":
                             menu_mode = "main"; menu_idx = 0; menu_items = menu_list()
+                        elif sel == "Turn WiFi Off":
+                            wifi_enabled = False
+                            save_setting(settings_path, "wifi", "enabled", False)
+                            notice = "WIFI OFF"
+                            switch_t = time.monotonic()
+                            menu_open = False; menu_mode = "main"
+                            threading.Thread(target=wifi_disable, daemon=True).start()
+                        elif sel == "Turn WiFi On":
+                            wifi_enabled = True
+                            save_setting(settings_path, "wifi", "enabled", True)
+                            notice = "WIFI ON -- CONNECTING"
+                            switch_t = time.monotonic()
+                            menu_open = False; menu_mode = "main"
+
+                            def _enable_wifi():
+                                nonlocal notice, switch_t
+                                joined = wifi_auto_connect()
+                                notice = (f"WIFI: {joined.upper()}" if joined else "WIFI ON")
+                                switch_t = time.monotonic()
+                                if joined:
+                                    r = discovery.discover(timeout=5)
+                                    if r:
+                                        tgt["host"] = r[0]
+                                        tgt["stream"] = int(r[1].get("stream", tgt["stream"]))
+                                        tgt["steer"] = int(r[1].get("steer", tgt["steer"]))
+                                        tgt["name"] = str(r[1].get("name", tgt["name"]))
+                                        save_setting(settings_path, "video", "last_host", r[0])
+                                        if video_on:
+                                            start_decoder(cur_backend, tgt["host"], tgt["stream"])
+                            threading.Thread(target=_enable_wifi, daemon=True).start()
                         elif menu_idx < len(wifi_choices):
                             net_id, chosen_ssid = wifi_choices[menu_idx]
+                            wifi_enabled = True
+                            save_setting(settings_path, "wifi", "enabled", True)
                             notice = f"CONNECTING TO {chosen_ssid.upper()}"
                             switch_t = time.monotonic()
                             menu_open = False; menu_mode = "main"
@@ -785,13 +834,14 @@ def main():
                         save_setting(settings_path, "controls", "deadzone", nxt)
                         menu_items = menu_list()
                     elif sel.startswith("WiFi:"):
-                        nets = wifi_saved_networks()
+                        nets = wifi_saved_networks() if wifi_enabled else []
                         wifi_choices = [(nid, name) for nid, name, _, _ in nets]
                         menu_items = []
                         for _, name, active, sig in nets:
                             prefix = "* " if active else "  "
                             suffix = "" if sig is None else f"  ({sig} dBm)"
                             menu_items.append(f"{prefix}{name[:18]}{suffix}")
+                        menu_items.append("Turn WiFi Off" if wifi_enabled else "Turn WiFi On")
                         menu_items.append("Back")
                         menu_mode = "wifi"; menu_idx = 0
                     elif sel.startswith("Bluetooth:"):
@@ -1023,7 +1073,10 @@ def main():
                                 f"{ssid.upper()[:10]} (WEAK)" if weak else ssid.upper()[:14],
                                 WARN if weak else OKC))
             elif _wifi["ok"]:
-                rows.insert(2, (ALERT, "WIFI", "NO WIFI", ALERT))
+                if wifi_enabled:
+                    rows.insert(2, (ALERT, "WIFI", "NO WIFI", ALERT))
+                else:
+                    rows.insert(2, (DIM, "WIFI", "OFF", DIM))
             if not cmd["connected"]:     # only surface INPUT when the pad is missing
                 rows.insert(len(rows) - 1, (ALERT, "INPUT", "NO PAD", ALERT))
             hud_surf = render_panel("TELEMETRY", rows, f_hdr, f_row, 322)
@@ -1094,7 +1147,7 @@ def main():
             screen.blit(gesture_chip, ((SW - gesture_chip.get_width()) // 2, gy))
 
         cur_ssid, _ = wifi_link()
-        if _wifi["ok"] and not cur_ssid and not ble.connected and not menu_open:
+        if _wifi["ok"] and wifi_enabled and not cur_ssid and not ble.connected and not menu_open:
             draw_banner(screen, SW, 22, "NO WIFI  --  PRESS MENU TO CONNECT", f_ban, ALERT)
         elif vstate == "connected" and not link:
             draw_banner(screen, SW, 22, "LINK LOST  --  ROBOT STOPPED", f_ban, ALERT)
