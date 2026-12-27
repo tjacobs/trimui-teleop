@@ -19,6 +19,7 @@ import time
 
 import pygame
 
+import ble_link
 import config
 import discovery
 from controller import Controller
@@ -227,7 +228,7 @@ def save_setting(settings_path, section, key, value):
     except Exception:
         pass
 
-VERSION = "build 20"         # bump on every deploy so the HUD shows it's updated
+VERSION = "build 21"         # bump on every deploy so the HUD shows it's updated
 DEADZONES = (0.06, 0.10, 0.15, 0.22)   # cycled by the in-app menu
 HDR = 4096
 NBUF = 8                     # must match hwdec_shmem.c (ring of frame buffers)
@@ -558,18 +559,23 @@ def main():
     hud_surf = None; hud_t = 0.0
     disco_t = 0.0; disco_busy = [False]   # periodic re-discovery while no video (auto)
 
+    ble = ble_link.BleLink()
+
     def menu_list():     # built fresh each time the menu opens so values are current
         other = "Hardware (Cedar)" if is_sw(cur_backend) else "Software (PyAV)"
         inv = "On" if ctrl.cfg.get("invert_drive") else "Off"
         dz = ctrl.cfg.get("deadzone", 0.12)
         ssid, _ = wifi_link()
         wifi_label = f"WiFi:  {ssid}" if ssid else "WiFi:  NOT CONNECTED"
+        ble_label = f"Bluetooth:  {ble.name}" if ble.connected else "Bluetooth:  CONNECT"
         items = ["Resume",
                  f"Video:  {other}",
                  f"Invert drive:  {inv}",
                  f"Deadzone:  {dz:.2f}",
                  "Rescan robot",
                  "Exit"]
+        if ble_link.ble_available():
+            items.insert(4, ble_label)
         if _wifi["ok"]:
             items.insert(4, wifi_label)
         return items
@@ -766,6 +772,31 @@ def main():
                             menu_items.append(f"{prefix}{name[:18]}{suffix}")
                         menu_items.append("Back")
                         menu_mode = "wifi"; menu_idx = 0
+                    elif sel.startswith("Bluetooth:"):
+                        if ble.connected:
+                            ble.disconnect()
+                            notice = "BLUETOOTH DISCONNECTED"
+                            switch_t = time.monotonic()
+                            menu_open = False
+                        else:
+                            notice = "SCANNING BLUETOOTH"
+                            switch_t = time.monotonic()
+                            menu_open = False
+
+                            def _connect_ble():
+                                nonlocal notice, switch_t
+                                found = ble_link.scan_ble_robots(timeout=4.0)
+                                if not found:
+                                    notice = "NO BLE ROBOT FOUND"
+                                    switch_t = time.monotonic()
+                                    return
+                                mac, name = found[0]
+                                notice = f"BLE CONNECTING: {name.upper()}"
+                                switch_t = time.monotonic()
+                                ok = ble.connect(mac, name)
+                                notice = (f"BLE CONNECTED: {name.upper()}" if ok else f"BLE FAILED: {name.upper()}")
+                                switch_t = time.monotonic()
+                            threading.Thread(target=_connect_ble, daemon=True).start()
                     elif sel == "Rescan robot" and time.monotonic() - switch_t > 3.0:
                         notice = "RESCANNING NETWORK"
                         switch_t = time.monotonic()
@@ -865,6 +896,9 @@ def main():
             steer_sock.sendto(json.dumps(msg).encode(), (tgt["host"], tgt["steer"]))
         except OSError:
             pass
+        if ble.connected:
+            ble.send_control(seq, cmd["fwd"], cmd["strafe"], cmd["turn"],
+                             bool(cmd["boost"]), bool(cmd["estop"]))
 
         # ---- video ----
         # SELECT hides video: skip the decode/blit entirely and tell the operator.
@@ -918,15 +952,22 @@ def main():
         # ---- telemetry panel (cached ~8 Hz; AA text renders are costly) ----
         now = time.monotonic()
         td, link, rtt = tele.get()
+        ble_td, ble_ok = ble.get_telemetry()
+        use_ble = ble.connected and (ble_ok or not link)
+        if use_ble:
+            td = ble_td
+            link = ble_ok
         if hud_surf is None or now - hud_t >= 0.12:
             hud_t = now
             batt = td.get("batt", 0); spd = td.get("speed", 0); mode = td.get("mode", "?")
             estop = cmd["estop"] or td.get("estop"); boost = cmd["boost"]
             action = cmd["action"]
             gflash = now < gesture_flash_until
+            robot_label = (ble.name if use_ble and ble.name else str(tgt["name"])).upper()[:14]
+            link_label = ("ONLINE BLE" if use_ble else f"ONLINE {rtt:.0f}MS") if link else "OFFLINE"
             rows = [
-                (OKC, "ROBOT", str(tgt["name"]).upper()[:14], ACC),
-                (OKC if link else ALERT, "LINK", f"ONLINE {rtt:.0f}MS" if link else "OFFLINE",
+                (OKC, "ROBOT", robot_label, ACC),
+                (OKC if link else ALERT, "LINK", link_label,
                  OKC if link else ALERT),
                 (OKC if vstate == "connected" else DIM, "VIDEO",
                  "LIVE" if vstate == "connected" else vstate.upper(),
@@ -1003,7 +1044,7 @@ def main():
             screen.blit(gesture_chip, ((SW - gesture_chip.get_width()) // 2, gy))
 
         cur_ssid, _ = wifi_link()
-        if _wifi["ok"] and not cur_ssid and not menu_open:
+        if _wifi["ok"] and not cur_ssid and not ble.connected and not menu_open:
             draw_banner(screen, SW, 22, "NO WIFI  --  PRESS MENU TO CONNECT", f_ban, ALERT)
         elif vstate == "connected" and not link:
             draw_banner(screen, SW, 22, "LINK LOST  --  ROBOT STOPPED", f_ban, ALERT)
@@ -1025,6 +1066,10 @@ def main():
         clock.tick(idle_fps if (now - last_activity) > idle_after else fps)
 
     # final e-stop so the robot stops promptly on exit
+    if ble.connected:
+        ble.send_control(seq + 1, 0.0, 0.0, 0.0, False, True)
+        time.sleep(0.05)
+        ble.disconnect()
     try:
         steer_sock.sendto(json.dumps({"type": "ctrl", "seq": seq + 1, "t": now_ms(),
                                       "fwd": 0, "turn": 0, "lift_speed": 0,

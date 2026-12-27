@@ -15,7 +15,7 @@ command -v "$ADB" >/dev/null || { echo "adb not found — set ADB=/path/to/adb";
 "$ADB" shell 'mkdir -p /mnt/UDISK/src /mnt/UDISK/res /mnt/SDCARD/Apps/Teleop'
 
 # app runtime -> /mnt/UDISK (fast internal storage)
-"$ADB" push src/teleop.py src/sw_decode.py src/discovery.py src/robot_link.py \
+"$ADB" push src/teleop.py src/ble_link.py src/sw_decode.py src/discovery.py src/robot_link.py \
             src/config.py src/controller.py /mnt/UDISK/src/
 "$ADB" push res/ShareTechMono.ttf res/icon.png /mnt/UDISK/res/
 if [ -f hwdecode/build/hwdec_shmem ]; then
