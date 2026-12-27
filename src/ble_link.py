@@ -13,6 +13,8 @@ import time
 BLE_SERVICE_UUID = "6f9d0001-5b1e-4c52-9a3c-0d1e5f2b7a10"
 BLE_CONTROL_UUID = "6f9d0002-5b1e-4c52-9a3c-0d1e5f2b7a10"
 BLE_TELEMETRY_UUID = "6f9d0003-5b1e-4c52-9a3c-0d1e5f2b7a10"
+BLE_TX_HZ = 30.0
+BLE_TX_PERIOD = 1.0 / BLE_TX_HZ
 KNOWN_NAMES = ("wheels", "robot-base")
 BT_INIT_SCRIPT = "/etc/bluetooth/bt_init.sh_xr829"
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]|\x01|\x02|\r")
@@ -117,7 +119,8 @@ class BleLink:
         self._tele_handle = None
         self._tele = {}
         self._last_tele = 0.0
-        self._last_tx = 0.0
+        self._latest_cmd = None
+        self._tx_seq = 0
 
     @property
     def connected(self):
@@ -177,6 +180,7 @@ class BleLink:
                 if tele_handle:
                     cccd = f"0x{int(tele_handle, 16) + 1:04x}"
                     self._write_line(f"char-write-req {cccd} 0100")
+                threading.Thread(target=self._tx_loop, args=(proc,), daemon=True).start()
                 return True
             if proc.poll() is not None:
                 break
@@ -207,17 +211,49 @@ class BleLink:
                     pass
 
     def send_control(self, seq, fwd, strafe, turn, boost, estop):
-        """Send one control packet over BLE Write Without Response (50 Hz cap)."""
-        now = time.monotonic()
+        """Store latest control state for the steady 30 Hz BLE sender (immediate on e-stop)."""
         with self._lock:
-            if not self._connected or not self._ctrl_handle or now - self._last_tx < 0.020:
+            if not self._connected or not self._ctrl_handle:
                 return False
-            self._last_tx = now
+            self._latest_cmd = (fwd, strafe, turn, boost, estop)
             handle = self._ctrl_handle
+            if estop:
+                self._tx_seq += 1
+                tx_seq = self._tx_seq
+            else:
+                return True
+        return self._write_control(handle, tx_seq, fwd, strafe, turn, boost, estop)
+
+    def _write_control(self, handle, seq, fwd, strafe, turn, boost, estop):
         flags = (1 if boost else 0) | (2 if estop else 0)
         payload = f"{int(seq)},{int(round(fwd * 1000))},{int(round(strafe * 1000))},{int(round(turn * 1000))},{flags}"
         hex_payload = payload.encode("ascii").hex()
         return self._write_line(f"char-write-cmd {handle} {hex_payload}")
+
+    def _tx_loop(self, proc):
+        """Transmit latest control state at a steady 30 Hz independent of UI FPS."""
+        next_tx = time.monotonic()
+        while True:
+            with self._lock:
+                if self._stop or self._proc is not proc or not self._connected:
+                    return
+                cmd = self._latest_cmd
+                handle = self._ctrl_handle
+                if cmd is not None and handle:
+                    self._tx_seq += 1
+                    tx_seq = self._tx_seq
+                else:
+                    tx_seq = None
+            if tx_seq is not None:
+                fwd, strafe, turn, boost, estop = cmd
+                self._write_control(handle, tx_seq, fwd, strafe, turn, boost, estop)
+            next_tx += BLE_TX_PERIOD
+            now = time.monotonic()
+            if next_tx < now:
+                next_tx = now
+            delay = next_tx - now
+            if delay > 0.0:
+                time.sleep(delay)
 
     def _write_line(self, line):
         with self._lock:
