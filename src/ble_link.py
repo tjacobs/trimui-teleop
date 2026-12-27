@@ -34,16 +34,21 @@ def ensure_bluetooth():
         return False
     try:
         out = subprocess.run(["hciconfig", "hci0"], capture_output=True, text=True, timeout=2).stdout
-        if "RUNNING" in out:
+        if "UP RUNNING" in out:
             return True
     except (OSError, subprocess.TimeoutExpired):
         return False
     try:
         if os.path.exists(BT_INIT_SCRIPT):
             subprocess.run([BT_INIT_SCRIPT, "start"], capture_output=True, timeout=15)
-        subprocess.run(["hciconfig", "hci0", "up"], capture_output=True, timeout=3)
+        up = subprocess.run(["hciconfig", "hci0", "up"], capture_output=True, timeout=5)
+        if up.returncode != 0 and os.path.exists(BT_INIT_SCRIPT):
+            subprocess.run(["killall", "hciattach"], capture_output=True, timeout=2)
+            time.sleep(1.0)
+            subprocess.run([BT_INIT_SCRIPT, "start"], capture_output=True, timeout=15)
+            subprocess.run(["hciconfig", "hci0", "up"], capture_output=True, timeout=5)
         out = subprocess.run(["hciconfig", "hci0"], capture_output=True, text=True, timeout=2).stdout
-        return "RUNNING" in out
+        return "UP RUNNING" in out
     except (OSError, subprocess.TimeoutExpired):
         return False
 

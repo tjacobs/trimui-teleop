@@ -231,10 +231,9 @@ def wifi_auto_connect():
 
 
 def wifi_disable():
-    """Stop wpa_supplicant/udhcpc and bring wlan0 down cleanly."""
+    """Stop wpa_supplicant/udhcpc and flush wlan0 IP without powering down XR829 BT."""
     for cmd in (["killall", "wpa_supplicant", "udhcpc"],
-                ["ip", "addr", "flush", "dev", "wlan0"],
-                ["ip", "link", "set", "wlan0", "down"]):
+                ["ip", "addr", "flush", "dev", "wlan0"]):
         try:
             subprocess.run(cmd, capture_output=True, timeout=3)
         except (OSError, subprocess.TimeoutExpired):
