@@ -66,24 +66,34 @@ def start_decoder(backend, host, port):
 
 
 _BATT_DIR = "/sys/class/power_supply/axp2202-battery"
+_USB_ONLINE = "/sys/class/power_supply/axp2202-usb/online"
 _batt = {"t": -1e9, "pct": None, "chg": False, "ma": None, "ok": True}
 
 
 def handheld_battery():
     """The TrimUI's own battery as (pct, charging, charge_ma), or (None, False, None)
-    when the sysfs node is absent (e.g. running off-device). Cached ~2 s."""
+    when the sysfs node is absent (e.g. running off-device). Cached ~1 s."""
     now = time.monotonic()
-    if _batt["ok"] and now - _batt["t"] >= 2:
+    if _batt["ok"] and now - _batt["t"] >= 1:
         _batt["t"] = now
         try:
             with open(_BATT_DIR + "/capacity") as f:
                 _batt["pct"] = int(f.read().strip())
-            with open(_BATT_DIR + "/status") as f:
-                _batt["chg"] = "harg" in f.read()        # "Charging"
+            usb_on = True
             try:
-                with open(_BATT_DIR + "/constant_charge_current") as f:
-                    _batt["ma"] = int(f.read().strip())
-            except (OSError, ValueError):
+                with open(_USB_ONLINE) as f:
+                    usb_on = f.read().strip() == "1"
+            except OSError:
+                pass
+            with open(_BATT_DIR + "/status") as f:
+                _batt["chg"] = usb_on and ("harg" in f.read())
+            if _batt["chg"]:
+                try:
+                    with open(_BATT_DIR + "/constant_charge_current") as f:
+                        _batt["ma"] = int(f.read().strip())
+                except (OSError, ValueError):
+                    _batt["ma"] = None
+            else:
                 _batt["ma"] = None
         except OSError:
             _batt["ok"] = False; _batt["pct"] = None; _batt["ma"] = None
