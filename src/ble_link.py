@@ -40,17 +40,26 @@ def ensure_bluetooth():
             if "UP RUNNING" in out:
                 return True
         except (OSError, subprocess.TimeoutExpired):
-            return False
-        try:
-            up = subprocess.run(["hciconfig", "hci0", "up"], capture_output=True, timeout=4)
-            if up.returncode != 0 and os.path.exists(BT_INIT_SCRIPT):
-                subprocess.run(["killall", "hciattach"], capture_output=True, timeout=2)
+            out = ""
+        need_reset = ("INIT" in out) or ("hci0:" not in out)
+        if not need_reset:
+            try:
+                up = subprocess.run(["hciconfig", "hci0", "up"], capture_output=True, timeout=4)
+                need_reset = (up.returncode != 0)
+            except (OSError, subprocess.TimeoutExpired):
+                need_reset = True
+        if need_reset and os.path.exists(BT_INIT_SCRIPT):
+            try:
+                subprocess.run(["killall", "-9", "hciattach"], capture_output=True, timeout=2)
                 time.sleep(1.0)
                 subprocess.run([BT_INIT_SCRIPT, "start"], capture_output=True, timeout=18)
                 deadline = time.monotonic() + 16.0
                 while time.monotonic() < deadline and not os.path.isdir("/sys/class/bluetooth/hci0"):
                     time.sleep(0.5)
                 subprocess.run(["hciconfig", "hci0", "up"], capture_output=True, timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        try:
             out = subprocess.run(["hciconfig", "hci0"], capture_output=True, text=True, timeout=2).stdout
             return "UP RUNNING" in out
         except (OSError, subprocess.TimeoutExpired):

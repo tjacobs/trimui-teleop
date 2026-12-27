@@ -254,7 +254,7 @@ def save_setting(settings_path, section, key, value):
     except Exception:
         pass
 
-VERSION = "build 25"         # bump on every deploy so the HUD shows it's updated
+VERSION = "build 26"         # bump on every deploy so the HUD shows it's updated
 DEADZONES = (0.06, 0.10, 0.15, 0.22)   # cycled by the in-app menu
 HDR = 4096
 NBUF = 8                     # must match hwdec_shmem.c (ring of frame buffers)
@@ -691,10 +691,17 @@ def main():
     idle_fps = int(cfg["screen"].get("idle_fps", 5))
     idle_after = float(cfg["screen"].get("idle_after_s", 5.0))
     last_activity = time.monotonic()
+    last_wall = time.time()
     last_height = 0.0            # detect lift setpoint changes for the idle throttle
     height_max = float(cfg["controls"].get("height_max", 0.5)) or 0.5
     rock_max = float(cfg["controls"].get("rock_max", 0.5)) or 0.5
     while running:
+        wall_now = time.time()
+        if wall_now - last_wall > 3.0:
+            if ble_want:
+                ble.disconnect()
+                ble_retry_t = -1e9
+        last_wall = wall_now
         for e in pygame.event.get():
             if e.type == pygame.QUIT:
                 if grace == 0:
