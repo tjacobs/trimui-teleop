@@ -254,7 +254,7 @@ def save_setting(settings_path, section, key, value):
     except Exception:
         pass
 
-VERSION = "build 26"         # bump on every deploy so the HUD shows it's updated
+VERSION = "build 27"         # bump on every deploy so the HUD shows it's updated
 DEADZONES = (0.06, 0.10, 0.15, 0.22)   # cycled by the in-app menu
 HDR = 4096
 NBUF = 8                     # must match hwdec_shmem.c (ring of frame buffers)
@@ -602,7 +602,7 @@ def main():
         wifi_label = ("WiFi:  OFF" if not wifi_enabled
                       else (f"WiFi:  {ssid}" if ssid else "WiFi:  NOT CONNECTED"))
         ble_label = (f"Bluetooth:  {ble.name}" if ble.connected
-                     else ("Bluetooth:  RETRYING" if ble_want else "Bluetooth:  CONNECT"))
+                     else ("Bluetooth:  CONNECTING" if ble_want else "Bluetooth:  CONNECT"))
         items = ["Resume",
                  f"Video:  {other}",
                  f"Invert drive:  {inv}",
@@ -874,7 +874,7 @@ def main():
                                 try:
                                     found = ble_link.scan_ble_robots(timeout=4.0)
                                     if not found:
-                                        notice = "NO BLE ROBOT FOUND (RETRYING)"
+                                        notice = "NO BLE ROBOT FOUND (CONNECTING)"
                                         switch_t = time.monotonic()
                                         return
                                     mac, name = found[0]
@@ -884,7 +884,7 @@ def main():
                                     notice = f"BLE CONNECTING: {name.upper()}"
                                     switch_t = time.monotonic()
                                     ok = ble.connect(mac, name)
-                                    notice = (f"BLE CONNECTED: {name.upper()}" if ok else f"BLE RETRYING: {name.upper()}")
+                                    notice = (f"BLE CONNECTED: {name.upper()}" if ok else f"BLE CONNECTING: {name.upper()}")
                                     switch_t = time.monotonic()
                                 finally:
                                     ble_busy[0] = False
@@ -1056,7 +1056,7 @@ def main():
             action = cmd["action"]
             gflash = now < gesture_flash_until
             robot_label = (ble.name if use_ble and ble.name else str(tgt["name"])).upper()[:14]
-            link_label = ("ONLINE BLE" if use_ble else f"ONLINE {rtt:.0f}MS") if link else ("BLE RETRYING" if ble_want else "OFFLINE")
+            link_label = ("ONLINE BLE" if use_ble else f"ONLINE {rtt:.0f}MS") if link else ("BLE CONNECTING" if ble_want else "OFFLINE")
             link_color = OKC if link else (WARN if ble_want else ALERT)
             rows = [
                 (OKC, "ROBOT", robot_label, ACC),
