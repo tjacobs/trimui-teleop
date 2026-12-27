@@ -227,7 +227,7 @@ def save_setting(settings_path, section, key, value):
     except Exception:
         pass
 
-VERSION = "build 19"         # bump on every deploy so the HUD shows it's updated
+VERSION = "build 20"         # bump on every deploy so the HUD shows it's updated
 DEADZONES = (0.06, 0.10, 0.15, 0.22)   # cycled by the in-app menu
 HDR = 4096
 NBUF = 8                     # must match hwdec_shmem.c (ring of frame buffers)
@@ -871,7 +871,7 @@ def main():
         # The decoder is already stopped (so the robot stopped sending), so there's
         # nothing fresh in shmem to read.
         if not video_on:
-            screen.fill(BG)
+            screen.fill((6, 9, 13))
             vstate = "off"
         else:
             # Read a NON-TORN frame: copy the buffer, then re-check the published seq.
@@ -903,7 +903,7 @@ def main():
                 if vseq != last_seq:
                     last_seq = vseq
             else:
-                screen.fill(BG)
+                screen.fill((6, 9, 13))
                 vstate = "waiting"
 
         # ---- HUD viewport frame: corner brackets + subtle center reticle on live video ----
