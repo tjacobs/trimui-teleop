@@ -66,12 +66,12 @@ def start_decoder(backend, host, port):
 
 
 _BATT_DIR = "/sys/class/power_supply/axp2202-battery"
-_batt = {"t": -1e9, "pct": None, "chg": False, "ok": True}
+_batt = {"t": -1e9, "pct": None, "chg": False, "ma": None, "ok": True}
 
 
 def handheld_battery():
-    """The TrimUI's own battery as (pct, charging), or (None, False) when the sysfs
-    node is absent (e.g. running off-device). Cached ~10 s — battery moves slowly."""
+    """The TrimUI's own battery as (pct, charging, charge_ma), or (None, False, None)
+    when the sysfs node is absent (e.g. running off-device). Cached ~10 s."""
     now = time.monotonic()
     if _batt["ok"] and now - _batt["t"] >= 10:
         _batt["t"] = now
@@ -80,9 +80,14 @@ def handheld_battery():
                 _batt["pct"] = int(f.read().strip())
             with open(_BATT_DIR + "/status") as f:
                 _batt["chg"] = "harg" in f.read()        # "Charging"
+            try:
+                with open(_BATT_DIR + "/constant_charge_current") as f:
+                    _batt["ma"] = int(f.read().strip())
+            except (OSError, ValueError):
+                _batt["ma"] = None
         except OSError:
-            _batt["ok"] = False; _batt["pct"] = None
-    return _batt["pct"], _batt["chg"]
+            _batt["ok"] = False; _batt["pct"] = None; _batt["ma"] = None
+    return _batt["pct"], _batt["chg"], _batt["ma"]
 
 
 _wifi = {"t": -1e9, "ssid": None, "sig": None, "ok": True}
@@ -996,10 +1001,10 @@ def main():
             if "batt" in td:             # robot reports a battery -> show it
                 rows.insert(3, (OKC if batt > 20 else ALERT, "POWER", f"{batt:.0f}%",
                                 OKC if batt > 20 else ALERT))
-            cb, cchg = handheld_battery()   # the controller's own battery, just under VIDEO
+            cb, cchg, cma = handheld_battery()   # the controller's own battery, just under VIDEO
             if cb is not None:
-                rows.insert(3, (OKC if cb > 20 else ALERT, "CONTROLLER",
-                                f"{cb}% BATTERY" if cchg else f"{cb}%",
+                cval = f"{cb}% +{cma}mA" if (cchg and cma is not None) else (f"{cb}% CHG" if cchg else f"{cb}%")
+                rows.insert(3, (OKC if cb > 20 else ALERT, "CONTROLLER", cval,
                                 OKC if cb > 20 else ALERT))
             ssid, sig = wifi_link()      # the handheld's wifi, between LINK and VIDEO
             if ssid:
