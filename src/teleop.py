@@ -254,7 +254,7 @@ def save_setting(settings_path, section, key, value):
     except Exception:
         pass
 
-VERSION = "build 30"         # bump on every deploy so the HUD shows it's updated
+VERSION = "build 31"         # bump on every deploy so the HUD shows it's updated
 DEADZONES = (0.06, 0.10, 0.15, 0.22)   # cycled by the in-app menu
 HDR = 4096
 NBUF = 8                     # must match hwdec_shmem.c (ring of frame buffers)
@@ -592,6 +592,7 @@ def main():
                   if ble_cfg.get("last_mac") else None)
     ble_retry_t = -1e9
     ble_busy = [False]
+    ble_fail_count = [0]
     wifi_enabled = bool(cfg.get("wifi", {}).get("enabled", True))
 
     def menu_list():     # built fresh each time the menu opens so values are current
@@ -865,13 +866,23 @@ def main():
                             save_setting(settings_path, "ble", "enabled", True)
                             ble_retry_t = time.monotonic()
                             ble_busy[0] = True
-                            notice = "SCANNING BLUETOOTH"
+                            ble_fail_count[0] = 0
+                            notice = "RESETTING BLUETOOTH"
                             switch_t = time.monotonic()
                             menu_open = False
 
                             def _connect_ble():
                                 nonlocal notice, switch_t, ble_target
                                 try:
+                                    ble_link.ensure_bluetooth(force_reset=True)
+                                    notice = "SCANNING BLUETOOTH"
+                                    switch_t = time.monotonic()
+                                    if ble_target is not None:
+                                        mac, name = ble_target
+                                        if ble.connect(mac, name):
+                                            notice = f"BLE CONNECTED: {name.upper()}"
+                                            switch_t = time.monotonic()
+                                            return
                                     found = ble_link.scan_ble_robots(timeout=4.0)
                                     if not found:
                                         notice = "NO BLE ROBOT FOUND (CONNECTING)"
@@ -1107,9 +1118,13 @@ def main():
             def _ble_reconnect():
                 nonlocal ble_target
                 try:
+                    if ble_fail_count[0] >= 3:
+                        ble_fail_count[0] = 0
+                        ble_link.ensure_bluetooth(force_reset=True)
                     if ble_target is not None:
                         mac, name = ble_target
                         if ble.connect(mac, name):
+                            ble_fail_count[0] = 0
                             return
                     found = ble_link.scan_ble_robots(timeout=3.0)
                     if found:
@@ -1117,7 +1132,10 @@ def main():
                         ble_target = (mac, name)
                         save_setting(settings_path, "ble", "last_mac", mac)
                         save_setting(settings_path, "ble", "last_name", name)
-                        ble.connect(mac, name)
+                        if ble.connect(mac, name):
+                            ble_fail_count[0] = 0
+                            return
+                    ble_fail_count[0] += 1
                 finally:
                     ble_busy[0] = False
             threading.Thread(target=_ble_reconnect, daemon=True).start()

@@ -340,3 +340,13 @@ class BleLink:
             with self._lock:
                 if self._proc is proc:
                     self._connected = False
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+                proc.wait(timeout=1.0)
+            except Exception:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=0.5)
+                except Exception:
+                    pass
