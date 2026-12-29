@@ -30,18 +30,20 @@ def ble_available():
     return os.path.exists("/usr/bin/gatttool") and os.path.exists("/usr/bin/bluetoothctl")
 
 
-def ensure_bluetooth():
+def ensure_bluetooth(force_reset=False):
     """Bring up hci0 and bluetoothd on the TrimUI, recovering wedged XR829 UART."""
     if not ble_available():
         return False
     with _BT_INIT_LOCK:
-        try:
-            out = subprocess.run(["hciconfig", "hci0"], capture_output=True, text=True, timeout=2).stdout
-            if "UP RUNNING" in out:
-                return True
-        except (OSError, subprocess.TimeoutExpired):
-            out = ""
-        need_reset = ("INIT" in out) or ("hci0:" not in out)
+        out = ""
+        if not force_reset:
+            try:
+                out = subprocess.run(["hciconfig", "hci0"], capture_output=True, text=True, timeout=2).stdout
+                if "UP RUNNING" in out:
+                    return True
+            except (OSError, subprocess.TimeoutExpired):
+                out = ""
+        need_reset = force_reset or ("INIT" in out) or ("hci0:" not in out)
         if not need_reset:
             try:
                 up = subprocess.run(["hciconfig", "hci0", "up"], capture_output=True, timeout=4)
@@ -105,11 +107,19 @@ def scan_ble_robots(timeout=4.0):
 
 def probe_handles(mac):
     """Query GATT characteristics on mac and return (ctrl_handle, tele_handle) hex strings."""
-    try:
-        out = subprocess.run(["gatttool", "-b", mac, "--characteristics"],
-                             capture_output=True, text=True, timeout=6).stdout
-    except (OSError, subprocess.TimeoutExpired):
-        return None, None
+    out = ""
+    for attempt in range(2):
+        try:
+            proc = subprocess.run(["gatttool", "-b", mac, "--characteristics"],
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  text=True, timeout=6)
+            out = proc.stdout or ""
+        except (OSError, subprocess.TimeoutExpired):
+            return None, None
+        if attempt == 0 and ("Function not implemented" in out or "No route to host" in out):
+            if ensure_bluetooth(force_reset=True):
+                continue
+        break
     ctrl_handle = tele_handle = None
     for line in out.splitlines():
         match = CHAR_RE.search(line)
